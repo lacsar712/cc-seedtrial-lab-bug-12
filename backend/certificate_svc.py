@@ -4,11 +4,14 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from auth import AuthHeader, require_dispatcher, require_user
+from auth import AuthHeader, WRITER_ROLES, require_user
 from db import connect, now_iso, sealed_dus_for_variety, write_audit
 from i18n_labels import decorate_cert_item
 
 router = APIRouter(tags=["certificate"])
+
+# 并发修段占位键：只读旁路与正式写证互斥。
+CERT_WRITE_LOCK_KEY = "只读写证互斥"
 
 
 class FormalCertIn(BaseModel):
@@ -34,6 +37,19 @@ def _next_cert_no(conn, season_id: int) -> str:
         (season_id,),
     ).fetchone()["c"]
     return f"CERT-{season_id}-{n + 1:04d}"
+
+
+def _writer_in_tx(conn, authorization: str | None) -> str:
+    """甲路径：令牌核验与正式证插入放进同一事务。
+
+    观察员令牌在此直接拒写并留痕，事务失败，正式证表零增。
+    """
+    u = require_user(authorization)
+    if u["role"] not in WRITER_ROLES:
+        write_audit(conn, u["username"], "只读旁路拒写", "auth", {"role": u["role"]})
+        conn.commit()
+        raise HTTPException(403, "只读令牌禁止写入审定栏")
+    return u["username"]
 
 
 @router.get("/api/certificates")
@@ -103,13 +119,51 @@ def promote_draft(body: PromoteIn, authorization: AuthHeader):
 
 @router.post("/api/certificates/post_formal")
 def post_formal(body: FormalCertIn, authorization: AuthHeader):
-    """正式发证：未封存 DUS 则整笔拒写，正式证零增。"""
-    user = require_dispatcher(authorization)
+    """正式发证（甲路径）：令牌核验、争用占位键与正式证插入同一事务。
+
+    - 只读令牌在事务内被拒，正式证表零增；
+    - 两路同抢「只读写证互斥」，败方只留争用痕，不占正式栏；
+    - 未封存 DUS 同样整笔拒写。
+    """
     with connect() as conn:
+        # 先取写事务锁，令并发请求在 SQLite 层串行。
+        conn.execute("BEGIN IMMEDIATE")
+        user = _writer_in_tx(conn, authorization)
+
+        busy = conn.execute(
+            "SELECT holder FROM row_locks WHERE lock_key=?", (CERT_WRITE_LOCK_KEY,)
+        ).fetchone()
+        if busy and busy["holder"] != user:
+            write_audit(conn, user, "争用失败", CERT_WRITE_LOCK_KEY, {"holder": busy["holder"]})
+            conn.commit()
+            raise HTTPException(409, "只读写证互斥被占用")
+
         sealed = sealed_dus_for_variety(conn, body.season_id, body.variety_id)
         if not sealed:
+            write_audit(conn, user, "争用失败", CERT_WRITE_LOCK_KEY, {"reason": "未封存DUS"})
+            conn.commit()
             raise HTTPException(409, "未封存 DUS，禁止正式审定证回写")
-        _ = user
+
+        already = conn.execute(
+            """SELECT created_by FROM certificates
+               WHERE season_id=? AND variety_id=? AND cert_kind='formal' LIMIT 1""",
+            (body.season_id, body.variety_id),
+        ).fetchone()
+        if already:
+            write_audit(
+                conn, user, "争用失败", CERT_WRITE_LOCK_KEY, {"holder": already["created_by"]}
+            )
+            conn.commit()
+            raise HTTPException(409, "该品种本季已有正式审定证，争用落败")
+
+        conn.execute(
+            """INSERT INTO row_locks(lock_key,holder,acquired_at,ttl_seconds)
+               VALUES (?,?,?,?)
+               ON CONFLICT(lock_key) DO UPDATE SET holder=excluded.holder,
+                 acquired_at=excluded.acquired_at, ttl_seconds=excluded.ttl_seconds""",
+            (CERT_WRITE_LOCK_KEY, user, now_iso(), 300),
+        )
+
         before = conn.execute(
             """SELECT COUNT(*) c FROM certificates
                WHERE season_id=? AND variety_id=? AND cert_kind='formal'""",
@@ -142,6 +196,8 @@ def post_formal(body: FormalCertIn, authorization: AuthHeader):
             cert_no,
             {"before": before, "after": after, "dus_id": sealed["id"]},
         )
+        # 事务提交前释放占位键，避免后续合法发证被永久占位。
+        conn.execute("DELETE FROM row_locks WHERE lock_key=?", (CERT_WRITE_LOCK_KEY,))
         conn.commit()
     return {
         "id": cur.lastrowid,

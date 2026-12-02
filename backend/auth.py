@@ -46,8 +46,30 @@ def require_user(authorization: str | None) -> dict:
     return parse_token(authorization)
 
 
-def require_dispatcher(authorization: str | None) -> str:
+# 写口白名单：观察员(observer)只读，绝不进入任何审定写入分支。
+WRITER_ROLES = ("dispatcher", "admin")
+
+
+def _record_write_refusal(username: str, role: str | None) -> None:
+    """只读令牌触写时留鉴权痕（只落审计表，不落正式证表）。"""
+    try:
+        from db import connect, write_audit
+
+        with connect() as conn:
+            write_audit(conn, username, "只读旁路拒写", "auth", {"role": role})
+            conn.commit()
+    except Exception:
+        # 痕记失败不得把鉴权拒绝变成 500；拒写本身仍然生效。
+        pass
+
+
+def require_writer(authorization: str | None) -> str:
     u = require_user(authorization)
-    if u["role"] not in ("dispatcher", "admin", "observer"):
-        raise HTTPException(403, "需要审定调度权限")
+    if u["role"] not in WRITER_ROLES:
+        _record_write_refusal(u["username"], u["role"])
+        raise HTTPException(403, "只读令牌禁止写入审定栏")
     return u["username"]
+
+
+def require_dispatcher(authorization: str | None) -> str:
+    return require_writer(authorization)

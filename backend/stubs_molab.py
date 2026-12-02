@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from auth import AuthHeader, require_dispatcher
+from auth import AuthHeader, require_writer
 
 router = APIRouter(prefix="/api/stubs/molecular_lab", tags=["stubs"])
 
@@ -25,11 +25,11 @@ def stub_info():
 
 @router.post("/run_panel")
 def run_panel(body: MarkerIn, authorization: AuthHeader):
-    require_dispatcher(authorization)
+    require_writer(authorization)
     raise HTTPException(501, "分子标记实验室未实现，无法出具指纹报告")
 
 
 @router.get("/reports")
 def list_reports(authorization: AuthHeader):
-    require_dispatcher(authorization)
+    require_writer(authorization)
     raise HTTPException(501, "分子标记报告目录未接入")

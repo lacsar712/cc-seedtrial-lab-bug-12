@@ -25,7 +25,7 @@ def daily(authorization: AuthHeader, station_id: str = "WS-01"):
 
 @router.post("/sync")
 def sync(authorization: AuthHeader):
-    from auth import require_dispatcher
+    from auth import require_writer
 
-    require_dispatcher(authorization)
+    require_writer(authorization)
     raise HTTPException(501, "气象同步任务未实现")

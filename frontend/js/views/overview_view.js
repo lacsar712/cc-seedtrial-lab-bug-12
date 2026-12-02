@@ -8,7 +8,11 @@ export const overviewView = `
     <div class="card"><div class="k">DUS已封</div><div class="v">{{ overview.dus_sealed }}</div></div>
     <div class="card"><div class="k">正式证</div><div class="v">{{ overview.certs_formal }}</div></div>
     <div class="card"><div class="k">草案证</div><div class="v">{{ overview.certs_draft }}</div></div>
-    <div class="card"><div class="k">{{ overview.paint_title || "口径灯" }}</div><div class="v">{{ (overview.paint_chip && overview.paint_chip.chip) || "—" }}</div></div>
+    <div class="card"><div class="k">{{ overview.paint_title || "口径灯" }}</div>
+      <div class="v" :class="overview.paint_chip && overview.paint_chip.blocked ? 'bad-text' : 'ok-text'">
+        {{ (overview.paint_chip && overview.paint_chip.chip) || "—" }}
+      </div>
+    </div>
   </div>
   <div class="panel">
     <h3>当前试验季看板</h3>
@@ -17,5 +21,8 @@ export const overviewView = `
       <button class="btn" @click="loadSeasonBoard">刷新</button>
     </div>
     <p class="muted" v-if="seasonBoard">入试 {{ seasonBoard.entries }} · 小区 {{ seasonBoard.plots }} · DUS {{ formatMap(seasonBoard.dus_by_status) }} · 证书 {{ formatMap(seasonBoard.certs_by_kind) }}</p>
+    <p class="bad-text" v-if="overview.paint_chip && overview.paint_chip.blocked">
+      检测到只读令牌落入正式证表（{{ overview.paint_chip.readonly_formal_rows }} 行），发证口径阻断中。
+    </p>
   </div>
 </section>`;
